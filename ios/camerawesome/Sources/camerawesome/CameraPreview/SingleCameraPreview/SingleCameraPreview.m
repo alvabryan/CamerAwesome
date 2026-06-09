@@ -479,9 +479,14 @@
   _captureMode = captureMode;
   
   if (captureMode == Video) {
+    // Batch the audio input/output attach into a single session
+    // reconfiguration so the photo->video switch applies atomically (one
+    // commit instead of two, and no transient half-configured state).
+    [_captureSession beginConfiguration];
     [self setUpCaptureSessionForAudioError:^(NSError *audioError) {
       *error = [FlutterError errorWithCode:@"VIDEO_ERROR" message:@"error when trying to setup audio" details:[audioError localizedDescription]];
     }];
+    [_captureSession commitConfiguration];
   }
 }
 
@@ -602,6 +607,24 @@
 # pragma mark - Audio
 /// Setup audio channel to record audio
 - (void)setUpCaptureSessionForAudioError:(nonnull void (^)(NSError *))error {
+  // Idempotent guard: if the session already has an audio input, the audio
+  // path is wired up — do not run setup again. The original code reassigned
+  // _audioOutput to a fresh AVCaptureAudioDataOutput unconditionally but only
+  // added input/output when no audio input was present yet, so a second call
+  // orphaned _audioOutput (never added to the session). The record
+  // sample-buffer delegate is set on _audioOutput, so the orphan received no
+  // audio and recordings were silent. Warming the video pipeline (a hidden
+  // photo->video->photo round-trip) was enough to trigger this. Bail early
+  // and keep the already-wired output intact.
+  for (AVCaptureInput *input in _captureSession.inputs) {
+    for (AVCaptureInputPort *port in input.ports) {
+      if ([[port mediaType] isEqual:AVMediaTypeAudio]) {
+        [_videoController setIsAudioSetup:YES];
+        return;
+      }
+    }
+  }
+
   NSError *audioError = nil;
   // Create a device input with the device and add it to the session.
   // Setup the audio input.
@@ -610,21 +633,26 @@
                                                                            error:&audioError];
   if (audioError) {
     error(audioError);
+    [_videoController setIsAudioSetup:NO];
+    return;
   }
-  
-  // Setup the audio output.
-  _audioOutput = [[AVCaptureAudioDataOutput alloc] init];
-  
+
+  // Build the output locally and assign _audioOutput only once it has been
+  // added to the session, so the ivar never points at an output the session
+  // does not own (the orphan case above).
+  AVCaptureAudioDataOutput *audioOutput = [[AVCaptureAudioDataOutput alloc] init];
+
+  BOOL audioSetup = NO;
   if ([_captureSession canAddInput:audioInput]) {
     [_captureSession addInput:audioInput];
-    
-    if ([_captureSession canAddOutput:_audioOutput]) {
-      [_captureSession addOutput:_audioOutput];
-      [_videoController setIsAudioSetup:YES];
-    } else {
-      [_videoController setIsAudioSetup:NO];
+
+    if ([_captureSession canAddOutput:audioOutput]) {
+      [_captureSession addOutput:audioOutput];
+      _audioOutput = audioOutput;
+      audioSetup = YES;
     }
   }
+  [_videoController setIsAudioSetup:audioSetup];
 }
 
 # pragma mark - Camera Delegates
