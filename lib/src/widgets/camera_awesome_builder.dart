@@ -374,13 +374,23 @@ class _CameraWidgetBuilder extends State<CameraAwesomeBuilder>
         _cameraContext.sensorConfig.setZoomToOneX();
         break;
       case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+        // Transient, still-foreground interruptions — an incoming-call ring,
+        // Control Center, the app switcher, a notification banner. The capture
+        // session keeps running and the mic is NOT seized (a ringing call only
+        // uses audio output), so keep recording. This mirrors the native iOS
+        // Camera app, which only stops a video when you truly leave the app or
+        // answer the call. Stopping here was cutting recordings off the instant
+        // the phone rang.
+        break;
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        // Truly backgrounded — iOS can't capture in the background, and
+        // answering a call lands here (the in-call UI takes over + the mic is
+        // seized). Finalize and save what was captured.
         _cameraContext //
             .state
             .when(onVideoRecordingMode: (mode) => mode.stopRecording());
-        break;
-      case AppLifecycleState.hidden:
         break;
     }
     super.didChangeAppLifecycleState(state);
