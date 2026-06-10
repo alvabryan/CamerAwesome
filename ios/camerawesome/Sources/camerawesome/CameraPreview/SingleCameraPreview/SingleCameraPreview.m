@@ -479,14 +479,23 @@
   _captureMode = captureMode;
   
   if (captureMode == Video) {
-    // Batch the audio input/output attach into a single session
-    // reconfiguration so the photo->video switch applies atomically (one
-    // commit instead of two, and no transient half-configured state).
-    [_captureSession beginConfiguration];
-    [self setUpCaptureSessionForAudioError:^(NSError *audioError) {
-      *error = [FlutterError errorWithCode:@"VIDEO_ERROR" message:@"error when trying to setup audio" details:[audioError localizedDescription]];
-    }];
-    [_captureSession commitConfiguration];
+    // Only attach the mic when audio is actually enabled. Switching to video
+    // with audio disabled (e.g. while a phone call holds the mic exclusively)
+    // must NOT grab the mic: adding the audio input to the running session
+    // would trigger AVCaptureSessionInterruptionReasonAudioDeviceInUseByAnother
+    // Client and freeze the whole session. A video-only session has nothing to
+    // contend with, so silent video records fine. This mirrors the recording
+    // path, which already gates the audio writer on isAudioEnabled.
+    if (_videoController.isAudioEnabled) {
+      // Batch the audio input/output attach into a single session
+      // reconfiguration so the photo->video switch applies atomically (one
+      // commit instead of two, and no transient half-configured state).
+      [_captureSession beginConfiguration];
+      [self setUpCaptureSessionForAudioError:^(NSError *audioError) {
+        *error = [FlutterError errorWithCode:@"VIDEO_ERROR" message:@"error when trying to setup audio" details:[audioError localizedDescription]];
+      }];
+      [_captureSession commitConfiguration];
+    }
   }
 }
 
