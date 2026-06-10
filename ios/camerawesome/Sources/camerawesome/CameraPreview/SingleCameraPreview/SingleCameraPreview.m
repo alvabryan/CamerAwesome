@@ -71,8 +71,21 @@
     [_physicalButtonController startListening];
   }
   
+  // camerawesome ships no AVCaptureSession interruption handling, so a phone
+  // call that seizes the mic mid-recording leaves the recording orphaned
+  // (isRecording stuck YES, blocking the next recordVideo and mode switches).
+  // Observe interruptions and finalize the recording so the session recovers.
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(handleSessionInterruption:)
+                                               name:AVCaptureSessionWasInterruptedNotification
+                                             object:_captureSession];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(handleSessionRuntimeError:)
+                                               name:AVCaptureSessionRuntimeErrorNotification
+                                             object:_captureSession];
+
   [self setBestPreviewQuality];
-  
+
   return self;
 }
 
@@ -169,7 +182,37 @@
 }
 
 - (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [self.motionController startMotionDetection];
+}
+
+// Finalize a recording wedged by an AVCaptureSession interruption. When a phone
+// call seizes the mic mid-record, iOS interrupts the session; camerawesome has
+// no interruption handling, so the recording is never finalized and isRecording
+// stays YES — an orphan that blocks the next recordVideo and even mode switching
+// until a full session teardown. Scoped to the audio-seizure reason so benign
+// interruptions (e.g. app backgrounding) are left to the host app's lifecycle.
+- (void)handleSessionInterruption:(NSNotification *)notification {
+  AVCaptureSessionInterruptionReason reason =
+      [notification.userInfo[AVCaptureSessionInterruptionReasonKey] integerValue];
+  if (reason == AVCaptureSessionInterruptionReasonAudioDeviceInUseByAnotherClient) {
+    [self finalizeInterruptedRecording];
+  }
+}
+
+- (void)handleSessionRuntimeError:(NSNotification *)notification {
+  [self finalizeInterruptedRecording];
+}
+
+- (void)finalizeInterruptedRecording {
+  // Run on the capture dispatch queue (where sample buffers are appended) so the
+  // writer finalize doesn't race the append path. stopRecordingVideo no-ops when
+  // not recording, so this is safe even if a Dart-side stop already ran.
+  dispatch_async(_dispatchQueue, ^{
+    if (self->_videoController.isRecording) {
+      [self->_videoController stopRecordingVideo:^(NSNumber *ok, FlutterError *err) {}];
+    }
+  });
 }
 
 /// Set camera preview size
